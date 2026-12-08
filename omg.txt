@@ -1,404 +1,303 @@
---[[ NDS Toolkit — Delta, mobile-first
-     Real: movement, ESP, teleport, round HUD, apple touch-farm
-     Cosmetic: health spoof, freeze others, local disasters
-     Unverified: Remotes.Server round control (probe it)
+--[[ NDS // PULSE — Delta, mobile-first
+     Apple path is real: Tool.Activate -> server heal, firesignal for the anim
 ]]
 
-if getgenv().NDS_TOOLKIT then pcall(function() getgenv().NDS_TOOLKIT.Unload() end) end
+if getgenv().PULSE then pcall(function() getgenv().PULSE.Unload() end) end
 
-local Players    = game:GetService("Players")
-local RS         = game:GetService("ReplicatedStorage")
-local RunService = game:GetService("RunService")
-local UIS        = game:GetService("UserInputService")
-local Tween      = game:GetService("TweenService")
-local Lighting   = game:GetService("Lighting")
-local LP         = Players.LocalPlayer
-local PG         = LP:WaitForChild("PlayerGui")
-local Cam        = workspace.CurrentCamera
+local P     = game:GetService("Players")
+local RS    = game:GetService("ReplicatedStorage")
+local RUN   = game:GetService("RunService")
+local UIS   = game:GetService("UserInputService")
+local TW    = game:GetService("TweenService")
+local LIGHT = game:GetService("Lighting")
+local LP    = P.LocalPlayer
+local PG    = LP:WaitForChild("PlayerGui")
+local CAM   = workspace.CurrentCamera
 
 local S = {
-    fly = false, flySpeed = 60, noclip = false,
-    speed = 16, jump = 50, infJump = false,
-    esp = false, appleEsp = false, fullbright = false,
-    freezeOthers = false, autoSurvive = false, appleFarm = false,
-    healthSpoof = false, fov = 70,
-    saved = {}, -- restore bucket
+    fly = false, flySpd = 70, noclip = false,
+    walk = 16, jump = 50, infJump = false,
+    esp = false, appleEsp = false, bright = false,
+    freeze = false, survive = false, spoof = false, fov = 70,
+    farm = false, eatRate = 0.35, keep = {}, log = {},
 }
 
----------------------------------------------------------------------
--- helpers
----------------------------------------------------------------------
 local function char() return LP.Character end
 local function hum()  local c = char(); return c and c:FindFirstChildOfClass("Humanoid") end
 local function root() local c = char(); return c and c:FindFirstChild("HumanoidRootPart") end
 
-local function mk(class, props, parent)
-    local o = Instance.new(class)
-    for k, v in pairs(props or {}) do o[k] = v end
-    if parent then o.Parent = parent end
+local function mk(cl, pr, par)
+    local o = Instance.new(cl)
+    for k, v in pairs(pr or {}) do o[k] = v end
+    if par then o.Parent = par end
     return o
 end
+local function rad(o, r) mk("UICorner", { CornerRadius = UDim.new(0, r or 8) }, o) end
+local function rim(o, c, t) mk("UIStroke", { Color = c or Color3.fromRGB(48, 52, 60), Thickness = t or 1 }, o) end
+local function pad(o, n) mk("UIPadding", {
+    PaddingLeft = UDim.new(0, n), PaddingRight = UDim.new(0, n),
+    PaddingTop = UDim.new(0, n), PaddingBottom = UDim.new(0, n) }, o) end
 
-local function corner(o, r) mk("UICorner", { CornerRadius = UDim.new(0, r or 8) }, o) end
-local function stroke(o, c, t)
-    mk("UIStroke", { Color = c or Color3.fromRGB(60, 60, 70), Thickness = t or 1 }, o)
-end
-
-local function makeDraggable(frame, handle)
-    local dragging, dragStart, startPos
-    handle.InputBegan:Connect(function(i)
+local function drag(f, h)
+    local on, st, sp
+    h.InputBegan:Connect(function(i)
         if i.UserInputType == Enum.UserInputType.MouseButton1
-        or i.UserInputType == Enum.UserInputType.Touch then
-            dragging, dragStart, startPos = true, i.Position, frame.Position
-        end
+        or i.UserInputType == Enum.UserInputType.Touch then on, st, sp = true, i.Position, f.Position end
     end)
     UIS.InputChanged:Connect(function(i)
-        if dragging and (i.UserInputType == Enum.UserInputType.MouseMovement
+        if on and (i.UserInputType == Enum.UserInputType.MouseMovement
         or i.UserInputType == Enum.UserInputType.Touch) then
-            local d = i.Position - dragStart
-            frame.Position = UDim2.new(
-                startPos.X.Scale, startPos.X.Offset + d.X,
-                startPos.Y.Scale, startPos.Y.Offset + d.Y)
+            local d = i.Position - st
+            f.Position = UDim2.new(sp.X.Scale, sp.X.Offset + d.X, sp.Y.Scale, sp.Y.Offset + d.Y)
         end
     end)
     UIS.InputEnded:Connect(function(i)
         if i.UserInputType == Enum.UserInputType.MouseButton1
-        or i.UserInputType == Enum.UserInputType.Touch then dragging = false end
+        or i.UserInputType == Enum.UserInputType.Touch then on = false end
     end)
 end
 
----------------------------------------------------------------------
--- root gui
+local A1, A2 = Color3.fromRGB(94, 176, 255), Color3.fromRGB(150, 110, 255)
+local INK   = Color3.fromRGB(14, 16, 20)
+local CARD  = Color3.fromRGB(24, 27, 33)
+local CARD2 = Color3.fromRGB(31, 35, 42)
+local DIM   = Color3.fromRGB(138, 146, 160)
+
 ---------------------------------------------------------------------
 local gui = mk("ScreenGui", {
-    Name = "NDSToolkit", ResetOnSpawn = false,
-    IgnoreGuiInset = true, DisplayOrder = 999, ZIndexBehavior = Enum.ZIndexBehavior.Sibling,
-}, PG)
+    Name = "PULSE", ResetOnSpawn = false, IgnoreGuiInset = true,
+    DisplayOrder = 999, ZIndexBehavior = Enum.ZIndexBehavior.Sibling }, PG)
 
-local ACCENT = Color3.fromRGB(90, 170, 255)
-local BG     = Color3.fromRGB(22, 23, 27)
-local ROW    = Color3.fromRGB(33, 35, 41)
+-- orb
+local orb = mk("TextButton", {
+    Size = UDim2.fromOffset(62, 62), Position = UDim2.new(0, 16, 0.55, -31),
+    BackgroundColor3 = Color3.new(1,1,1), Text = "", AutoButtonColor = false, BorderSizePixel = 0 }, gui)
+rad(orb, 31)
+mk("UIGradient", { Color = ColorSequence.new(A1, A2), Rotation = 35 }, orb)
+mk("UIStroke", { Color = Color3.fromRGB(255,255,255), Transparency = 0.6, Thickness = 1.5 }, orb)
+local orbIcon = mk("TextLabel", {
+    Size = UDim2.fromScale(1,1), BackgroundTransparency = 1, Text = "◆",
+    Font = Enum.Font.GothamBold, TextSize = 22, TextColor3 = Color3.new(1,1,1) }, orb)
+mk("TextLabel", {
+    Size = UDim2.fromScale(1,1), BackgroundTransparency = 1, Text = "",
+    Font = Enum.Font.Gotham, TextSize = 1 }, orb)
+drag(orb, orb)
+TW:Create(orb, TweenInfo.new(1.6, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+    { Size = UDim2.fromOffset(68, 68), Position = UDim2.new(0, 13, 0.55, -34) }):Play()
 
--- floating button
-local fab = mk("TextButton", {
-    Size = UDim2.fromOffset(56, 56),
-    Position = UDim2.new(0, 14, 0.5, -28),
-    BackgroundColor3 = ACCENT, Text = "NDS",
-    Font = Enum.Font.GothamBold, TextSize = 14,
-    TextColor3 = Color3.new(1, 1, 1), AutoButtonColor = false,
-    BorderSizePixel = 0,
-}, gui)
-corner(fab, 28)
-stroke(fab, Color3.fromRGB(120, 190, 255), 2)
-makeDraggable(fab, fab)
-
----------------------------------------------------------------------
 -- panel
----------------------------------------------------------------------
 local panel = mk("Frame", {
-    Size = UDim2.fromOffset(320, 400),
-    Position = UDim2.new(0, 80, 0.5, -200),
-    BackgroundColor3 = BG, BorderSizePixel = 0, Visible = false,
-}, gui)
-corner(panel, 12)
-stroke(panel, Color3.fromRGB(55, 58, 66), 1)
-mk("UISizeConstraint", { MaxSize = Vector2.new(360, 520), MinSize = Vector2.new(280, 300) }, panel)
+    Size = UDim2.fromOffset(340, 470), Position = UDim2.new(0, 92, 0.5, -235),
+    BackgroundColor3 = INK, BorderSizePixel = 0, Visible = false }, gui)
+rad(panel, 16)
+rim(panel, Color3.fromRGB(52, 57, 66), 1)
+mk("UISizeConstraint", { MaxSize = Vector2.new(380, 560), MinSize = Vector2.new(290, 340) }, panel)
 
-local header = mk("Frame", {
-    Size = UDim2.new(1, 0, 0, 44), BackgroundColor3 = Color3.fromRGB(28, 30, 35), BorderSizePixel = 0,
-}, panel)
-corner(header, 12)
-makeDraggable(panel, header)
+local head = mk("Frame", { Size = UDim2.new(1,0,0,52), BackgroundColor3 = Color3.new(1,1,1), BorderSizePixel = 0 }, panel)
+rad(head, 16)
+mk("UIGradient", { Color = ColorSequence.new(Color3.fromRGB(26,30,38), Color3.fromRGB(18,20,26)), Rotation = 90 }, head)
+drag(panel, head)
 
 mk("TextLabel", {
-    Size = UDim2.new(1, -50, 1, 0), Position = UDim2.fromOffset(12, 0),
-    BackgroundTransparency = 1, Text = "NDS TOOLKIT",
-    Font = Enum.Font.GothamBold, TextSize = 14,
-    TextColor3 = ACCENT, TextXAlignment = Enum.TextXAlignment.Left,
-}, header)
+    Size = UDim2.new(1,-90,0,20), Position = UDim2.fromOffset(14, 9), BackgroundTransparency = 1,
+    Text = "PULSE", Font = Enum.Font.GothamBold, TextSize = 15,
+    TextColor3 = A1, TextXAlignment = Enum.TextXAlignment.Left }, head)
+local sub = mk("TextLabel", {
+    Size = UDim2.new(1,-90,0,14), Position = UDim2.fromOffset(14, 28), BackgroundTransparency = 1,
+    Text = "idle", Font = Enum.Font.Gotham, TextSize = 10, TextColor3 = DIM,
+    TextXAlignment = Enum.TextXAlignment.Left }, head)
 
 local closeBtn = mk("TextButton", {
-    Size = UDim2.fromOffset(34, 34), Position = UDim2.new(1, -40, 0, 5),
-    BackgroundColor3 = Color3.fromRGB(200, 70, 70), Text = "X",
-    Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = Color3.new(1,1,1), BorderSizePixel = 0,
-}, header)
-corner(closeBtn, 8)
+    Size = UDim2.fromOffset(32,32), Position = UDim2.new(1,-42,0,10),
+    BackgroundColor3 = Color3.fromRGB(40,44,52), Text = "✕",
+    Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = Color3.new(1,1,1), BorderSizePixel = 0 }, head)
+rad(closeBtn, 9)
 
--- tabs
-local tabBar = mk("Frame", {
-    Size = UDim2.new(1, -16, 0, 34), Position = UDim2.fromOffset(8, 48),
-    BackgroundTransparency = 1,
-}, panel)
-mk("UIListLayout", {
-    FillDirection = Enum.FillDirection.Horizontal,
-    Padding = UDim.new(0, 4), SortOrder = Enum.SortOrder.LayoutOrder,
-}, tabBar)
-
-local content = mk("ScrollingFrame", {
-    Size = UDim2.new(1, -16, 1, -94), Position = UDim2.fromOffset(8, 88),
-    BackgroundTransparency = 1, BorderSizePixel = 0,
-    ScrollBarThickness = 4, CanvasSize = UDim2.new(),
-    ScrollBarImageColor3 = ACCENT,
-}, panel)
-mk("UIListLayout", { Padding = UDim.new(0, 6), SortOrder = Enum.SortOrder.LayoutOrder }, content)
-
-local function clearContent()
-    for _, c in ipairs(content:GetChildren()) do
-        if c:IsA("GuiObject") then c:Destroy() end
-    end
-    content.CanvasSize = UDim2.new()
+-- vitals
+local vitals = mk("Frame", { Size = UDim2.new(1,-24,0,40), Position = UDim2.fromOffset(12,60),
+    BackgroundColor3 = CARD, BorderSizePixel = 0 }, panel)
+rad(vitals, 10)
+local vLayout = mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal,
+    Padding = UDim.new(0,0), SortOrder = Enum.SortOrder.LayoutOrder }, vitals)
+local vit = {}
+local function vitCell(id, label)
+    local c = mk("Frame", { Size = UDim2.new(0.25,0,1,0), BackgroundTransparency = 1,
+        LayoutOrder = id }, vitals)
+    local v = mk("TextLabel", { Size = UDim2.new(1,0,0.55,0), BackgroundTransparency = 1,
+        Text = "—", Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = A1 }, c)
+    mk("TextLabel", { Size = UDim2.new(1,0,0.35,0), Position = UDim2.fromScale(0,0.6),
+        BackgroundTransparency = 1, Text = label, Font = Enum.Font.Gotham, TextSize = 8,
+        TextColor3 = DIM }, c)
+    vit[id] = v
+    return v
 end
+vitCell(1, "HEALTH"); vitCell(2, "APPLES"); vitCell(3, "TOOLS"); vitCell(4, "ROUND")
+
+-- pills
+local pillBar = mk("Frame", { Size = UDim2.new(1,-24,0,32), Position = UDim2.fromOffset(12,108),
+    BackgroundTransparency = 1 }, panel)
+mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0,5),
+    SortOrder = Enum.SortOrder.LayoutOrder }, pillBar)
+
+local body = mk("ScrollingFrame", {
+    Size = UDim2.new(1,-24,1,-152), Position = UDim2.fromOffset(12,146),
+    BackgroundTransparency = 1, BorderSizePixel = 0, ScrollBarThickness = 3,
+    ScrollBarImageColor3 = A1, CanvasSize = UDim2.new() }, panel)
+mk("UIListLayout", { Padding = UDim.new(0,7), SortOrder = Enum.SortOrder.LayoutOrder }, body)
+
+local function wipe() for _, c in ipairs(body:GetChildren()) do
+    if c:IsA("GuiObject") then c:Destroy() end end body.CanvasSize = UDim2.new() end
 
 ---------------------------------------------------------------------
--- widget builders
----------------------------------------------------------------------
-local function row(label, sub)
-    local r = mk("Frame", {
-        Size = UDim2.new(1, -8, 0, sub and 46 or 40),
-        BackgroundColor3 = ROW, BorderSizePixel = 0,
-    }, content)
-    corner(r, 8)
-    mk("TextLabel", {
-        Size = UDim2.new(1, -70, 1, 0), Position = UDim2.fromOffset(10, 0),
-        BackgroundTransparency = 1, Text = label,
-        Font = Enum.Font.GothamMedium, TextSize = 13,
-        TextColor3 = Color3.fromRGB(230, 232, 238), TextXAlignment = Enum.TextXAlignment.Left,
-    }, r)
-    if sub then
-        mk("TextLabel", {
-            Size = UDim2.new(1, -70, 0, 14), Position = UDim2.new(0, 10, 1, -16),
-            BackgroundTransparency = 1, Text = sub,
-            Font = Enum.Font.Gotham, TextSize = 10,
-            TextColor3 = Color3.fromRGB(130, 135, 145), TextXAlignment = Enum.TextXAlignment.Left,
-        }, r)
+local function card(h, sub2)
+    local f = mk("Frame", { Size = UDim2.new(1,-6,0, h or 42), BackgroundColor3 = CARD, BorderSizePixel = 0 }, body)
+    rad(f, 10)
+    mk("TextLabel", { Size = UDim2.new(1,-64, sub2 and 0.55 or 1, 0),
+        Position = UDim2.fromOffset(12, sub2 and 6 or 0), BackgroundTransparency = 1, Text = sub2 and "" or "",
+        Font = Enum.Font.GothamMedium, TextSize = 12.5, TextColor3 = Color3.fromRGB(226,231,240),
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Center }, f)
+    local lbl = f:FindFirstChildOfClass("TextLabel")
+    lbl.Text = sub2 and "" or ""
+    if sub2 then
+        mk("TextLabel", { Size = UDim2.new(1,-64,0,14), Position = UDim2.new(0,12,1,-19),
+            BackgroundTransparency = 1, Text = sub2, Font = Enum.Font.Gotham, TextSize = 9,
+            TextColor3 = DIM, TextXAlignment = Enum.TextXAlignment.Left }, f)
     end
-    return r
+    return f, lbl
 end
 
-local function toggle(label, sub, get, set)
-    local r = row(label, sub)
-    local track = mk("Frame", {
-        Size = UDim2.fromOffset(46, 26), Position = UDim2.new(1, -56, 0.5, -13),
-        BackgroundColor3 = Color3.fromRGB(55, 58, 66), BorderSizePixel = 0,
-    }, r)
-    corner(track, 13)
-    local dot = mk("Frame", {
-        Size = UDim2.fromOffset(20, 20), Position = UDim2.fromOffset(3, 3),
-        BackgroundColor3 = Color3.fromRGB(200, 200, 205), BorderSizePixel = 0,
-    }, track)
-    corner(dot, 10)
-
-    local function render()
+local function switch(label, sub2, get, set)
+    local f, lbl = card(sub2 and 48 or 42, sub2)
+    lbl.Text = label
+    local tr = mk("Frame", { Size = UDim2.fromOffset(44,25), Position = UDim2.new(1,-56,0.5,-12.5),
+        BackgroundColor3 = Color3.fromRGB(52,57,66), BorderSizePixel = 0 }, f)
+    rad(tr, 13)
+    local dot = mk("Frame", { Size = UDim2.fromOffset(19,19), Position = UDim2.fromOffset(3,3),
+        BackgroundColor3 = Color3.fromRGB(196,202,212), BorderSizePixel = 0 }, tr)
+    rad(dot, 10)
+    local function paint()
         local on = get()
-        Tween:Create(track, TweenInfo.new(0.15), {
-            BackgroundColor3 = on and ACCENT or Color3.fromRGB(55, 58, 66) }):Play()
-        Tween:Create(dot, TweenInfo.new(0.15), {
-            Position = on and UDim2.fromOffset(23, 3) or UDim2.fromOffset(3, 3),
-            BackgroundColor3 = on and Color3.new(1,1,1) or Color3.fromRGB(200, 200, 205) }):Play()
+        TW:Create(tr, TweenInfo.new(.15), { BackgroundColor3 = on and A1 or Color3.fromRGB(52,57,66) }):Play()
+        TW:Create(dot, TweenInfo.new(.15), {
+            Position = on and UDim2.fromOffset(22,3) or UDim2.fromOffset(3,3),
+            BackgroundColor3 = on and Color3.new(1,1,1) or Color3.fromRGB(196,202,212) }):Play()
     end
-
-    local btn = mk("TextButton", {
-        Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1, Text = "",
-    }, r)
-    btn.MouseButton1Click:Connect(function()
-        set(not get()); render()
-    end)
-    render()
-    return r
+    local hit = mk("TextButton", { Size = UDim2.fromScale(1,1), BackgroundTransparency = 1, Text = "" }, f)
+    hit.MouseButton1Click:Connect(function() set(not get()); paint() end)
+    paint()
+    return f
 end
 
-local function button(label, cb, color)
-    local b = mk("TextButton", {
-        Size = UDim2.new(1, -8, 0, 38),
-        BackgroundColor3 = color or Color3.fromRGB(48, 51, 59),
-        Text = label, Font = Enum.Font.GothamMedium, TextSize = 13,
-        TextColor3 = Color3.fromRGB(235, 238, 244), BorderSizePixel = 0, AutoButtonColor = true,
-    }, content)
-    corner(b, 8)
+local function act(label, cb, tint)
+    local b = mk("TextButton", { Size = UDim2.new(1,-6,0,40),
+        BackgroundColor3 = tint or CARD2, Text = label, Font = Enum.Font.GothamMedium,
+        TextSize = 12.5, TextColor3 = Color3.fromRGB(232,237,246), BorderSizePixel = 0 }, body)
+    rad(b, 10)
     b.MouseButton1Click:Connect(cb)
     return b
 end
 
-local function stepper(label, get, set, step, min, max, fmt)
-    local r = row(label)
-    local val = mk("TextLabel", {
-        Size = UDim2.new(0, 60, 1, 0), Position = UDim2.new(1, -104, 0, 0),
-        BackgroundTransparency = 1, Text = fmt(get()),
-        Font = Enum.Font.GothamBold, TextSize = 13, TextColor3 = ACCENT,
-    }, r)
-    local function upd()
-        val.Text = fmt(get())
-        set(math.clamp(get(), min, max))
+local function dial(label, get, set, step, lo, hi, fmt)
+    local f = card(42)
+    local lbl = f:FindFirstChildOfClass("TextLabel"); lbl.Text = label
+    local v = mk("TextLabel", { Size = UDim2.fromOffset(52,42), Position = UDim2.new(1,-112,0,0),
+        BackgroundTransparency = 1, Text = fmt(get()), Font = Enum.Font.GothamBold,
+        TextSize = 12.5, TextColor3 = A1 }, f)
+    local function bump(d)
+        set(math.clamp(get()+d, lo, hi)); v.Text = fmt(get())
     end
-    local function mkBtn(txt, x, d)
-        local b = mk("TextButton", {
-            Size = UDim2.fromOffset(30, 30), Position = UDim2.new(1, x, 0.5, -15),
-            BackgroundColor3 = Color3.fromRGB(58, 61, 70), Text = txt,
-            Font = Enum.Font.GothamBold, TextSize = 16, TextColor3 = Color3.new(1,1,1), BorderSizePixel = 0,
-        }, r)
-        corner(b, 6)
-        b.MouseButton1Click:Connect(function()
-            set(math.clamp(get() + d, min, max)); upd()
-        end)
+    for _, d in ipairs({ {-1,-112}, {1,-40} }) do
+        local b = mk("TextButton", { Size = UDim2.fromOffset(28,28), Position = UDim2.new(1,d[2],0.5,-14),
+            BackgroundColor3 = Color3.fromRGB(54,60,70), Text = d[1] > 0 and "+" or "−",
+            Font = Enum.Font.GothamBold, TextSize = 15, TextColor3 = Color3.new(1,1,1), BorderSizePixel = 0 }, f)
+        rad(b, 7)
+        b.MouseButton1Click:Connect(function() bump(d[1]*step) end)
     end
-    mkBtn("-", -104, -step)
-    mkBtn("+", -40, step)
-    return r
+    return f
+end
+
+local function note(t)
+    local l = mk("TextLabel", { Size = UDim2.new(1,-6,0,30), BackgroundTransparency = 1, Text = t,
+        Font = Enum.Font.Gotham, TextSize = 9.5, TextColor3 = DIM, TextWrapped = true,
+        TextXAlignment = Enum.TextXAlignment.Left }, body)
+    return l
 end
 
 ---------------------------------------------------------------------
--- movement
+-- apple engine
 ---------------------------------------------------------------------
-local flyBV
-local function stopFly()
-    S.fly = false
-    if flyBV then pcall(function() flyBV:Destroy() end); flyBV = nil end
-    local h = hum()
-    if h then h.PlatformStand = false end
-end
+local appleTag = mk("Folder", { Name = "PULSE_APPLE" }, gui)
+local apples = {}
+local eaten, collected = 0, 0
 
-local function startFly()
-    local r, h = root(), hum()
-    if not (r and h) then return end
-    S.fly = true
-    h.PlatformStand = true
-    flyBV = mk("BodyVelocity", {
-        Velocity = Vector3.zero,
-        MaxForce = Vector3.new(1e6, 1e6, 1e6),
-        P = 8000,
-    }, r)
-end
-
-RunService.RenderStepped:Connect(function()
-    if not S.fly then return end
-    local r, h = root(), hum()
-    if not (r and h) then stopFly(); return end
-    if not flyBV or flyBV.Parent ~= r then
-        flyBV = mk("BodyVelocity", { MaxForce = Vector3.new(1e6,1e6,1e6), P = 8000 }, r)
-    end
-    local dir = Vector3.zero
-    local md = h.MoveDirection
-    local look = Cam.CFrame.LookVector
-    local flat = Vector3.new(look.X, 0, look.Z)
-    if flat.Magnitude > 0 then flat = flat.Unit end
-    local right = flat:Cross(Vector3.yAxis)
-    if md.Magnitude > 0 then
-        dir = dir + flat * -md.Z + right * md.X
-    end
-    if UIS:IsKeyDown(Enum.KeyCode.Space) then dir = dir + Vector3.yAxis end
-    if UIS:IsKeyDown(Enum.KeyCode.LeftShift) then dir = dir - Vector3.yAxis end
-    if dir.Magnitude > 0 then dir = dir.Unit end
-    flyBV.Velocity = dir * S.flySpeed
-end)
-
-UIS.JumpRequest:Connect(function()
-    local h = hum()
-    if not h then return end
-    if S.fly then
-        local r = root()
-        if r then r.CFrame = r.CFrame + Vector3.yAxis * 4 end
-    elseif S.infJump then
-        h:ChangeState(Enum.HumanoidStateType.Jumping)
-    end
-end)
-
-RunService.Stepped:Connect(function()
-    if S.noclip then
-        local c = char()
-        if c then
-            for _, p in ipairs(c:GetDescendants()) do
-                if p:IsA("BasePart") and p.CanCollide then p.CanCollide = false end
-            end
-        end
-    end
-    if S.healthSpoof then
-        local h = hum()
-        if h then h.MaxHealth = math.huge end
-    end
-end)
-
----------------------------------------------------------------------
--- ESP
----------------------------------------------------------------------
-local espFolder = mk("Folder", { Name = "NDS_ESP" }, gui)
-local espConns = {}
-
-local function addEsp(plr)
-    if plr == LP then return end
-    local function bind(c)
-        local hl = mk("Highlight", {
-            Adornee = c, Parent = espFolder,
-            FillColor = Color3.fromRGB(255, 80, 80),
-            FillTransparency = 0.65,
-            OutlineColor = Color3.fromRGB(255, 120, 120),
-            DepthMode = Enum.HighlightDepthMode.AlwaysOnTop,
-        })
-        table.insert(espConns, { plr, c.ChildRemoved, hl })
-        local nameTag = mk("BillboardGui", {
-            Adornee = c:FindFirstChild("Head") or c,
-            Size = UDim2.fromOffset(120, 24),
-            StudsOffset = Vector3.new(0, 2.6, 0),
-            AlwaysOnTop = true, Parent = espFolder,
-        })
-        mk("TextLabel", {
-            Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
-            Text = plr.DisplayName, TextScaled = true,
-            Font = Enum.Font.GothamBold, TextColor3 = Color3.fromRGB(255, 130, 130),
-            TextStrokeTransparency = 0.4,
-        }, nameTag)
-        table.insert(espConns, { plr, plr.CharacterAdded, nameTag })
-    end
-    if plr.Character then bind(plr.Character) end
-    table.insert(espConns, { plr, plr.CharacterAdded, nil, bind })
-end
-
-local function refreshEsp()
-    for _, e in ipairs(espConns) do
-        if e[3] and e[3].Destroy then pcall(function() e[3]:Destroy() end) end
-        if e[4] then pcall(function() e[2]:Disconnect() end) end
-    end
-    espConns = {}
-    for _, p in ipairs(Players:GetPlayers()) do addEsp(p) end
-end
-
----------------------------------------------------------------------
--- apples
----------------------------------------------------------------------
-local appleCache = {}
-local appleEspFolder = mk("Folder", { Name = "NDS_AppleESP" }, gui)
-
-local function isApple(o)
+local function isApplePart(o)
     if not o:IsA("BasePart") then return false end
     local n = o.Name:lower()
     return n:find("apple") ~= nil
 end
 
-local function scanApples()
-    appleCache = {}
-    for _, d in ipairs(workspace:GetDescendants()) do
-        if isApple(d) then table.insert(appleCache, d) end
+local function appleTools()
+    local out = {}
+    local bp = LP:FindFirstChildOfClass("Backpack")
+    local c = char()
+    for _, box in ipairs({ bp, c }) do
+        if box then for _, t in ipairs(box:GetChildren()) do
+            if t:IsA("Tool") and t.Name:lower():find("apple") then table.insert(out, t) end end end
     end
+    return out
+end
+
+local function eat(tool)
+    local h, c = hum(), char()
+    if not (h and c and tool.Parent) then return false end
+    if tool.Parent ~= c then pcall(function() h:EquipTool(tool) end); task.wait(0.08) end
+    local ev = tool:FindFirstChild("Event")
+    local ok = pcall(function() tool:Activate() end)
+    if ev then
+        pcall(firesignal, ev.OnClientEvent, "EatAnim")
+        pcall(function() ev:FireServer() end)
+    end
+    eaten += 1
+    return ok
 end
 
 task.spawn(function()
     while gui.Parent do
-        if S.appleEsp or S.appleFarm then
-            scanApples()
-            if S.appleEsp then
-                for _, a in ipairs(appleCache) do
-                    if not a:FindFirstChild("NDS_ESP_TAG") then
-                        local bb = mk("BillboardGui", {
-                            Name = "NDS_ESP_TAG", Adornee = a,
-                            Size = UDim2.fromOffset(70, 20),
-                            AlwaysOnTop = true, Parent = appleEspFolder,
-                        })
-                        mk("TextLabel", {
-                            Size = UDim2.fromScale(1, 1), BackgroundTransparency = 1,
-                            Text = "APPLE", TextScaled = true,
-                            Font = Enum.Font.GothamBold, TextColor3 = Color3.fromRGB(120, 255, 130),
-                            TextStrokeTransparency = 0.4,
-                        }, bb)
+        if S.farm then
+            local r, h = root(), hum()
+            if r and h then
+                apples = {}
+                for _, d in ipairs(workspace:GetDescendants()) do
+                    if isApplePart(d) then table.insert(apples, d) end
+                end
+                for _, a in ipairs(apples) do
+                    if (a.Position - r.Position).Magnitude < 320 then
+                        pcall(firetouchinterest, r, a, 0)
+                        task.wait(0.03)
+                        pcall(firetouchinterest, r, a, 1)
+                        collected += 1
                     end
+                end
+                local t = appleTools()[1]
+                if t and h.Health < h.MaxHealth then eat(t) end
+                task.wait(S.eatRate)
+            else task.wait(0.4) end
+        else task.wait(0.4) end
+    end
+end)
+
+-- apple esp
+local espTag = mk("Folder", { Name = "PULSE_ESP" }, gui)
+task.spawn(function()
+    while gui.Parent do
+        if S.appleEsp then
+            for _, d in ipairs(workspace:GetDescendants()) do
+                if isApplePart(d) and not d:FindFirstChild("PULSE_TAG") then
+                    local bb = mk("BillboardGui", { Name = "PULSE_TAG", Adornee = d,
+                        Size = UDim2.fromOffset(56,18), AlwaysOnTop = true, Parent = espTag })
+                    mk("TextLabel", { Size = UDim2.fromScale(1,1), BackgroundTransparency = 1,
+                        Text = "◆", TextScaled = true, Font = Enum.Font.GothamBold,
+                        TextColor3 = Color3.fromRGB(126, 240, 140), TextStrokeTransparency = .5 }, bb)
                 end
             end
         end
@@ -406,261 +305,289 @@ task.spawn(function()
     end
 end)
 
-task.spawn(function()
-    while gui.Parent do
-        if S.appleFarm then
-            local r = root()
-            if r then
-                for _, a in ipairs(appleCache) do
-                    if a.Parent and (a.Position - r.Position).Magnitude < 300 then
-                        pcall(firetouchinterest, r, a, 0)
-                        task.wait(0.03)
-                        pcall(firetouchinterest, r, a, 1)
-                    end
-                end
-            end
-            task.wait(0.4)
-        else
-            task.wait(0.5)
-        end
+---------------------------------------------------------------------
+-- fly / move
+---------------------------------------------------------------------
+local bv
+local function flyOff()
+    S.fly = false
+    if bv then pcall(function() bv:Destroy() end); bv = nil end
+    local h = hum(); if h then h.PlatformStand = false end
+end
+local function flyOn()
+    local r, h = root(), hum()
+    if not (r and h) then return end
+    S.fly = true; h.PlatformStand = true
+    bv = mk("BodyVelocity", { MaxForce = Vector3.new(1e6,1e6,1e6), P = 9000 }, r)
+end
+
+RUN.RenderStepped:Connect(function()
+    if not S.fly then return end
+    local r, h = root(), hum()
+    if not (r and h) then flyOff(); return end
+    if not bv or bv.Parent ~= r then bv = mk("BodyVelocity", { MaxForce = Vector3.new(1e6,1e6,1e6), P = 9000 }, r) end
+    local dir = Vector3.zero
+    local look = CAM.CFrame.LookVector
+    local flat = Vector3.new(look.X, 0, look.Z)
+    if flat.Magnitude > 0 then flat = flat.Unit end
+    local md = h.MoveDirection
+    if md.Magnitude > 0 then dir = flat * -md.Z + flat:Cross(Vector3.yAxis) * md.X end
+    if UIS:IsKeyDown(Enum.KeyCode.Space) then dir = dir + Vector3.yAxis end
+    if UIS:IsKeyDown(Enum.KeyCode.LeftShift) then dir = dir - Vector3.yAxis end
+    if dir.Magnitude > 0 then dir = dir.Unit end
+    bv.Velocity = dir * S.flySpd
+end)
+
+UIS.JumpRequest:Connect(function()
+    local h = hum(); if not h then return end
+    if S.fly then
+        local r = root(); if r then r.CFrame = r.CFrame + Vector3.yAxis * 5 end
+    elseif S.infJump then h:ChangeState(Enum.HumanoidStateType.Jumping) end
+end)
+
+RUN.Stepped:Connect(function()
+    if S.noclip then
+        local c = char()
+        if c then for _, p in ipairs(c:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = false end end end
     end
+    if S.spoof then local h = hum(); if h then h.MaxHealth = math.huge end end
 end)
 
 ---------------------------------------------------------------------
--- round state
+-- player esp
 ---------------------------------------------------------------------
-local roundRepl = RS:FindFirstChild("State Replicators")
-local roundFolder = roundRepl and roundRepl:FindFirstChild("Round")
+local pEsp = {}
+local function bindEsp(plr)
+    if plr == LP then return end
+    local function onC(c)
+        local hl = mk("Highlight", { Adornee = c, Parent = espTag,
+            FillColor = Color3.fromRGB(255,92,92), FillTransparency = .62,
+            OutlineColor = Color3.fromRGB(255,130,130),
+            DepthMode = Enum.HighlightDepthMode.AlwaysOnTop })
+        local bb = mk("BillboardGui", { Adornee = c:FindFirstChild("Head") or c,
+            Size = UDim2.fromOffset(120,22), StudsOffset = Vector3.new(0,2.7,0),
+            AlwaysOnTop = true, Parent = espTag })
+        mk("TextLabel", { Size = UDim2.fromScale(1,1), BackgroundTransparency = 1,
+            Text = plr.DisplayName, TextScaled = true, Font = Enum.Font.GothamBold,
+            TextColor3 = Color3.fromRGB(255,140,140), TextStrokeTransparency = .4 }, bb)
+        pEsp[plr] = pEsp[plr] or {}
+        table.insert(pEsp[plr], hl); table.insert(pEsp[plr], bb)
+    end
+    if plr.Character then onC(plr.Character) end
+    plr.CharacterAdded:Connect(onC)
+end
+
+---------------------------------------------------------------------
+-- round
+---------------------------------------------------------------------
+local rp = RS:FindFirstChild("State Replicators")
+local rf = rp and rp:FindFirstChild("Round")
 local cm = workspace:FindFirstChild("ContentModel")
-local infoVal = cm and cm:FindFirstChild("Information")
-local statusVal = cm and cm:FindFirstChild("Status")
+local info = cm and cm:FindFirstChild("Information")
+local stat = cm and cm:FindFirstChild("Status")
 
-local lastSnapshot = ""
-local disasterName = ""
+local KEYWORDS = { "earthquake","flood","tsunami","tornado","volcano","meteor",
+    "blizzard","sandstorm","acid","lightning","fire","avalanche","virus" }
 
-local function snapshot()
-    local parts = {}
-    if roundFolder then
-        for k, v in pairs(roundFolder:GetAttributes()) do
-            table.insert(parts, k .. "=" .. tostring(v))
-        end
-    end
-    if infoVal then table.insert(parts, "info=" .. infoVal.Value) end
-    if statusVal then table.insert(parts, "status=" .. statusVal.Value) end
-    table.sort(parts)
-    return table.concat(parts, "|")
+local function stateStr()
+    local t = {}
+    if rf then for k, v in pairs(rf:GetAttributes()) do table.insert(t, k .. "=" .. tostring(v)) end end
+    if info then table.insert(t, info.Value) end
+    if stat then table.insert(t, stat.Value) end
+    return table.concat(t, " "):lower()
 end
 
-local function disasterActive()
-    local s = snapshot():lower()
-    for _, n in ipairs({
-        "earthquake","flood","tsunami","tornado","volcano","meteor","blizzard",
-        "sandstorm","acid","lightning","fire","avalanche","virus",
-    }) do
-        if s:find(n) then return n end
-    end
-    return nil
+local function activeDisaster()
+    local s = stateStr()
+    for _, k in ipairs(KEYWORDS) do if s:find(k) then return k end end
 end
 
-local function towerTop()
-    local tower = workspace:FindFirstChild("Tower")
-    if not tower then return nil end
-    local best, bestY = nil, -math.huge
-    for _, d in ipairs(tower:GetDescendants()) do
-        if d:IsA("BasePart") then
-            local y = d.Position.Y
-            if y > bestY then bestY, best = y, d end
-        end
+local function topOfTower()
+    local t = workspace:FindFirstChild("Tower")
+    if not t then return nil end
+    local best, by = nil, -math.huge
+    for _, d in ipairs(t:GetDescendants()) do
+        if d:IsA("BasePart") and d.Position.Y > by then by, best = d.Position.Y, d end
     end
     return best
 end
 
-local function safespot()
-    local r = root()
-    if not r then return end
-    local t = towerTop()
-    if t then
-        r.CFrame = t.CFrame + Vector3.yAxis * 6
-    else
-        r.CFrame = r.CFrame + Vector3.yAxis * 120
-    end
+local function safeNow()
+    local r = root(); if not r then return end
+    local t = topOfTower()
+    if t then r.CFrame = t.CFrame + Vector3.yAxis * 6
+    else r.CFrame = r.CFrame + Vector3.yAxis * 140 end
 end
 
+local lastState = ""
 task.spawn(function()
     while gui.Parent do
-        local snap = snapshot()
-        if snap ~= lastSnapshot then
-            lastSnapshot = snap
-            local d = disasterActive()
-            if d and S.autoSurvive then
-                disasterName = d
+        local st = stateStr()
+        if st ~= lastState then
+            lastState = st
+            local d = activeDisaster()
+            if d and S.survive then
                 if S.fly then
-                    local r = root()
-                    if r then r.CFrame = r.CFrame + Vector3.yAxis * 60 end
-                else
-                    safespot()
-                end
+                    local r = root(); if r then r.CFrame = r.CFrame + Vector3.yAxis * 70 end
+                else safeNow() end
             end
         end
-        task.wait(0.25)
+        task.wait(0.2)
     end
 end)
 
----------------------------------------------------------------------
--- disaster trigger
----------------------------------------------------------------------
-local DISASTERS = {
-    "Acidrain","Avalanche","Blizzard","Earthquake","Fire","Flood",
-    "Lightning","Meteor","Sandstorm","Tornado","Tsunami","Virus","Volcano",
-}
-
-local logBox
-local function log(msg)
-    if not logBox then return end
-    logBox.Text = ("[%s] %s\n%s"):format(os.date("%H:%M:%S"), msg, logBox.Text)
-end
-
-local function fireLab(name)
-    local ok, err = pcall(function()
-        local ctrl = LP.PlayerScripts:FindFirstChild("Controllers")
-        local lab = ctrl and ctrl:FindFirstChild("Lab")
-        if lab then pcall(require, lab) end
-        local sig = RS:FindFirstChild("Remotes") and RS.Remotes:FindFirstChild("Lab")
-        if not sig then error("no Remotes.Lab") end
-        local conns = getconnections(sig.OnClientEvent)
-        local n = 0
-        for _, c in ipairs(conns) do
-            pcall(function() c:Fire(name) end)
-            n += 1
-        end
-        if n == 0 then error("0 listeners — Lab controller not loaded") end
-        return n
-    end)
-    if ok then log("Lab fired: " .. name) else log("Lab fail: " .. tostring(err)) end
-end
-
-local function probeServer()
-    local srv = RS:FindFirstChild("Remotes") and RS.Remotes:FindFirstChild("Server")
-    if not srv then return log("no Remotes.Server") end
-    log("probing Remotes.Server …")
-    pcall(function()
-        local c = srv.OnClientEvent:Connect(function(...)
-            log("srv -> " .. table.concat({...}, ", "))
-        end)
-        task.delay(20, function() c:Disconnect() end)
-    end)
-    for _, shape in ipairs({
-        "StartRound", "Round", "Disaster", "Start", "Skip", "SetPhase",
-    }) do
-        pcall(function() srv:FireServer(shape) end)
-        task.wait(0.15)
+task.spawn(function()
+    while gui.Parent do
+        local h = hum()
+        vit[1].Text = h and math.floor(h.Health) or "—"
+        vit[1].TextColor3 = (h and h.Health < h.MaxHealth * 0.5) and Color3.fromRGB(255,110,110) or A1
+        vit[2].Text = tostring(#apples)
+        vit[3].Text = tostring(#appleTools())
+        local d = activeDisaster()
+        vit[4].Text = d and d:sub(1,6):upper() or "—"
+        vit[4].TextColor3 = d and Color3.fromRGB(255,170,90) or A1
+        sub.Text = S.farm and ("engine running · %d eaten"):format(eaten) or "idle"
+        task.wait(0.3)
     end
-    pcall(function() srv:FireServer("Disaster", "Earthquake") end)
-    pcall(function() srv:FireServer({ "Disaster", "Earthquake" }) end)
-end
+end)
 
 ---------------------------------------------------------------------
 -- tabs
 ---------------------------------------------------------------------
 local tabs = {}
 local function tab(name)
-    local b = mk("TextButton", {
-        Size = UDim2.new(0, 70, 1, 0),
-        BackgroundColor3 = Color3.fromRGB(40, 42, 49), Text = name,
-        Font = Enum.Font.GothamMedium, TextSize = 11,
-        TextColor3 = Color3.fromRGB(200, 205, 215), BorderSizePixel = 0,
-    }, tabBar)
-    corner(b, 7)
+    local b = mk("TextButton", { Size = UDim2.new(0, 62, 1, 0), BackgroundColor3 = CARD,
+        Text = name, Font = Enum.Font.GothamMedium, TextSize = 10.5,
+        TextColor3 = DIM, BorderSizePixel = 0 }, pillBar)
+    rad(b, 8)
     b.MouseButton1Click:Connect(function()
-        clearContent()
-        for n, f in pairs(tabs) do
-            f.btn.BackgroundColor3 = (n == name) and ACCENT or Color3.fromRGB(40, 42, 49)
+        wipe()
+        for n, t in pairs(tabs) do
+            t.b.BackgroundColor3 = n == name and A1 or CARD
+            t.b.TextColor3 = n == name and Color3.new(1,1,1) or DIM
         end
         tabs[name].build()
     end)
-    tabs[name] = { btn = b, build = function() end }
+    tabs[name] = { b = b, build = function() end }
 end
 
--- MOVE
+-- home: radial
+tab("Home")
+tabs.Home.build = function()
+    local hub = mk("Frame", { Size = UDim2.new(1,-6,0,236), BackgroundTransparency = 1 }, body)
+    local function ring(label, deg, r, cb, tint)
+        local a = math.rad(deg)
+        local b = mk("TextButton", { Size = UDim2.fromOffset(50,50),
+            Position = UDim2.fromOffset(118 + math.cos(a)*r - 25, 118 + math.sin(a)*r - 25),
+            BackgroundColor3 = tint or CARD2, Text = label, Font = Enum.Font.GothamBold,
+            TextSize = 9.5, TextColor3 = Color3.fromRGB(228,234,244), BorderSizePixel = 0 }, hub)
+        rad(b, 25)
+        rim(b, Color3.fromRGB(60,66,78), 1)
+        b.MouseButton1Click:Connect(cb)
+        return b
+    end
+    local panic = mk("TextButton", { Size = UDim2.fromOffset(84,84), Position = UDim2.fromOffset(78,78),
+        BackgroundColor3 = Color3.new(1,1,1), Text = "PANIC", Font = Enum.Font.GothamBold,
+        TextSize = 13, TextColor3 = Color3.new(1,1,1), BorderSizePixel = 0 }, hub)
+    rad(panic, 42)
+    mk("UIGradient", { Color = ColorSequence.new(A1, A2), Rotation = 45 }, panic)
+    panic.MouseButton1Click:Connect(function()
+        safeNow()
+        if S.fly then local r = root(); if r then r.CFrame = r.CFrame + Vector3.yAxis * 70 end
+        else flyOn() end
+        S.noclip = true
+        sub.Text = "panic — airborne"
+    end)
+
+    ring("FLY", 200, 100, function() if S.fly then flyOff() else flyOn() end end)
+    ring("NOCLIP", 250, 100, function() S.noclip = not S.noclip end)
+    ring("EAT", 290, 100, function()
+        local t = appleTools()[1]
+        if t then eat(t) else sub.Text = "no apple in bag" end
+    end)
+    ring("ESP", 340, 100, function()
+        S.esp = not S.esp
+        if S.esp then for _, p in ipairs(P:GetPlayers()) do bindEsp(p) end
+        else for _, l in pairs(pEsp) do for _, o in ipairs(l) do o:Destroy() end end pEsp = {} end
+    end)
+    ring("UP", 20, 100, function() local r = root(); if r then r.CFrame = r.CFrame + Vector3.yAxis * 40 end end)
+    ring("TOP", 70, 100, safeNow, Color3.fromRGB(46,84,58))
+    ring("HOME", 110, 100, function()
+        local r = root(); local sp = workspace:FindFirstChild("Spawns")
+        if r and sp and sp:GetChildren()[1] then r.CFrame = sp:GetChildren()[1].CFrame + Vector3.yAxis * 5 end
+    end)
+    ring("BRIGHT", 160, 100, function()
+        S.bright = not S.bright
+        if S.bright then
+            S.keep.a = LIGHT.Ambient; S.keep.b = LIGHT.Brightness
+            LIGHT.Ambient = Color3.new(1,1,1); LIGHT.Brightness = 3
+        else
+            LIGHT.Ambient = S.keep.a or LIGHT.Ambient; LIGHT.Brightness = S.keep.b or LIGHT.Brightness
+        end
+    end)
+    note("PANIC = safespot + fly + noclip in one tap.")
+end
+
+-- engine
+tab("Engine")
+tabs.Engine.build = function()
+    switch("Apple Engine", "collect → equip → activate → EatAnim", function() return S.farm end, function(v)
+        S.farm = v; collected = 0; eaten = 0
+    end)
+    dial("Eat interval", function() return S.eatRate end, function(v) S.eatRate = v end,
+        0.05, 0.1, 1.5, function(v) return ("%.2fs"):format(v) end)
+    switch("Apple ESP", nil, function() return S.appleEsp end, function(v)
+        S.appleEsp = v
+        if not v then for _, c in ipairs(espTag:GetChildren()) do c:Destroy() end end
+    end)
+    act("Eat one now", function()
+        local t = appleTools()[1]
+        if t then eat(t) else sub.Text = "bag empty" end
+    end, Color3.fromRGB(44,80,56))
+    act("Replay eat anim", function()
+        local t = appleTools()[1]
+        local ev = t and t:FindFirstChild("Event")
+        if ev then pcall(firesignal, ev.OnClientEvent, "EatAnim") else sub.Text = "no apple tool" end
+    end)
+    act("Teleport to nearest apple", function()
+        local r = root(); if not r then return end
+        local best, bd = nil, math.huge
+        for _, d in ipairs(workspace:GetDescendants()) do
+            if isApplePart(d) then
+                local dist = (d.Position - r.Position).Magnitude
+                if dist < bd then bd, best = dist, d end
+            end
+        end
+        if best then r.CFrame = best.CFrame + Vector3.yAxis * 4 end
+    end)
+    note("Engine only eats below max health, so it never wastes a tool.")
+end
+
+-- move
 tab("Move")
 tabs.Move.build = function()
-    toggle("Fly", "camera-relative, Space/Shift for altitude", function() return S.fly end, function(v)
-        if v then startFly() else stopFly() end
+    switch("Fly", "camera-relative", function() return S.fly end, function(v)
+        if v then flyOn() else flyOff() end end)
+    dial("Fly speed", function() return S.flySpd end, function(v) S.flySpd = v end, 5, 10, 260,
+        function(v) return tostring(v) end)
+    switch("Noclip", nil, function() return S.noclip end, function(v)
+        S.noclip = v
+        if not v then local c = char(); if c then for _, p in ipairs(c:GetDescendants()) do
+            if p:IsA("BasePart") then p.CanCollide = true end end end end
     end)
-    stepper("Fly speed", function() return S.flySpeed end,
-        function(v) S.flySpeed = v end, 5, 10, 250, function(v) return v .. "" end)
-    toggle("Noclip", "disable collisions on your parts", function() return S.noclip end,
-        function(v)
-            S.noclip = v
-            if not v then
-                local c = char()
-                if c then for _, p in ipairs(c:GetDescendants()) do
-                    if p:IsA("BasePart") then p.CanCollide = true end end end
-            end
-        end)
-    stepper("Walk speed", function() return S.speed end, function(v)
-        S.speed = v
-        local h = hum(); if h then h.WalkSpeed = v end
-    end, 4, 16, 300, function(v) return v .. "" end)
-    stepper("Jump power", function() return S.jump end, function(v)
-        S.jump = v
-        local h = hum(); if h then
-            h.UseJumpPower = true; h.JumpPower = v end
-    end, 10, 50, 400, function(v) return v .. "" end)
-    toggle("Infinite jump", nil, function() return S.infJump end, function(v) S.infJump = v end)
-    button("Safespot (tower top)", safespot, Color3.fromRGB(52, 96, 62))
-    button("Reset to spawn", function()
-        local r = root(); local sp = workspace:FindFirstChild("Spawns")
-        if r and sp then
-            local s = sp:GetChildren()[1]
-            if s then r.CFrame = s.CFrame + Vector3.yAxis * 5 end
-        end
-    end)
-end
-
--- VISUAL
-tab("Visual")
-tabs.Visual.build = function()
-    toggle("Player ESP", "highlight + nametag", function() return S.esp end, function(v)
-        S.esp = v
-        if v then refreshEsp() else
-            for _, e in ipairs(espConns) do
-                if e[3] and e[3].Destroy then pcall(function() e[3]:Destroy() end) end
-            end
-            espConns = {}
-        end
-    end)
-    toggle("Apple ESP", nil, function() return S.appleEsp end, function(v)
-        S.appleEsp = v
-        if not v then
-            for _, c in ipairs(appleEspFolder:GetChildren()) do c:Destroy() end
-        end
-    end)
-    toggle("Fullbright", nil, function() return S.fullbright end, function(v)
-        S.fullbright = v
-        if v then
-            S.saved.ambient = Lighting.Ambient
-            S.saved.outdoor = Lighting.OutdoorAmbient
-            S.saved.bright = Lighting.Brightness
-            Lighting.Ambient = Color3.new(1,1,1)
-            Lighting.OutdoorAmbient = Color3.new(1,1,1)
-            Lighting.Brightness = 3
-        else
-            Lighting.Ambient = S.saved.ambient or Lighting.Ambient
-            Lighting.OutdoorAmbient = S.saved.outdoor or Lighting.OutdoorAmbient
-            Lighting.Brightness = S.saved.bright or Lighting.Brightness
-        end
-    end)
-    stepper("FOV", function() return S.fov end, function(v)
-        S.fov = v; Cam.FieldOfView = v
-    end, 5, 40, 120, function(v) return v .. "" end)
-    toggle("Health spoof", "cosmetic bar", function() return S.healthSpoof end, function(v)
-        S.healthSpoof = v
-        if not v then local h = hum(); if h then h.MaxHealth = 100 end end
-    end)
-    toggle("Freeze others", "local anchor", function() return S.freezeOthers end, function(v)
-        S.freezeOthers = v
-        for _, p in ipairs(Players:GetPlayers()) do
+    dial("Walk speed", function() return S.walk end, function(v)
+        S.walk = v; local h = hum(); if h then h.WalkSpeed = v end end, 4, 16, 320,
+        function(v) return tostring(v) end)
+    dial("Jump power", function() return S.jump end, function(v)
+        S.jump = v; local h = hum(); if h then h.UseJumpPower = true; h.JumpPower = v end end,
+        10, 50, 400, function(v) return tostring(v) end)
+    switch("Infinite jump", nil, function() return S.infJump end, function(v) S.infJump = v end)
+    switch("Health spoof", "cosmetic", function() return S.spoof end, function(v)
+        S.spoof = v; if not v then local h = hum(); if h then h.MaxHealth = 100 end end end)
+    switch("Freeze others", "local", function() return S.freeze end, function(v)
+        S.freeze = v
+        for _, p in ipairs(P:GetPlayers()) do
             if p ~= LP and p.Character then
                 local r = p.Character:FindFirstChild("HumanoidRootPart")
                 if r then r.Anchored = v end
@@ -669,119 +596,84 @@ tabs.Visual.build = function()
     end)
 end
 
--- ROUND
+-- round
 tab("Round")
 tabs.Round.build = function()
-    local box = mk("Frame", { Size = UDim2.new(1, -8, 0, 120), BackgroundColor3 = ROW, BorderSizePixel = 0 }, content)
-    corner(box, 8)
-    local live = mk("TextLabel", {
-        Size = UDim2.new(1, -16, 1, -16), Position = UDim2.fromOffset(8, 8),
-        BackgroundTransparency = 1, Text = "…", TextWrapped = true,
-        Font = Enum.Font.Code, TextSize = 11, TextColor3 = Color3.fromRGB(150, 220, 160),
-        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top,
-    }, box)
-
+    local box = mk("Frame", { Size = UDim2.new(1,-6,0,124), BackgroundColor3 = CARD, BorderSizePixel = 0 }, body)
+    rad(box, 10)
+    local live = mk("TextLabel", { Size = UDim2.new(1,-16,1,-16), Position = UDim2.fromOffset(8,8),
+        BackgroundTransparency = 1, Text = "…", TextWrapped = true, Font = Enum.Font.Code,
+        TextSize = 10.5, TextColor3 = Color3.fromRGB(140,215,160),
+        TextXAlignment = Enum.TextXAlignment.Left, TextYAlignment = Enum.TextYAlignment.Top }, box)
     task.spawn(function()
         while live.Parent do
-            local lines = {}
-            if roundFolder then
-                for k, v in pairs(roundFolder:GetAttributes()) do
-                    table.insert(lines, k .. ": " .. tostring(v))
-                end
-            end
-            if infoVal then table.insert(lines, "info: " .. infoVal.Value) end
-            if statusVal then table.insert(lines, "status: " .. statusVal.Value) end
-            if #lines == 0 then lines = { "(no round attributes yet)" } end
-            table.sort(lines)
-            live.Text = table.concat(lines, "\n")
+            local l = {}
+            if rf then for k, v in pairs(rf:GetAttributes()) do table.insert(l, k .. ": " .. tostring(v)) end end
+            if info then table.insert(l, "info: " .. info.Value) end
+            if stat then table.insert(l, "status: " .. stat.Value) end
+            if #l == 0 then l = { "(no attributes)" } end
+            table.sort(l); live.Text = table.concat(l, "\n")
             task.wait(0.5)
         end
     end)
-
-    toggle("Auto-survive", "on disaster start → fly up / safespot", function() return S.autoSurvive end,
-        function(v) S.autoSurvive = v end)
-    button("Safespot now", safespot, Color3.fromRGB(52, 96, 62))
-    button("Probe Remotes.Server", probeServer, Color3.fromRGB(70, 62, 120))
-
-    logBox = mk("TextLabel", {
-        Size = UDim2.new(1, -8, 0, 150), BackgroundColor3 = Color3.fromRGB(16, 17, 20),
-        Text = "", TextWrapped = true, Font = Enum.Font.Code, TextSize = 10,
-        TextColor3 = Color3.fromRGB(160, 200, 255), TextXAlignment = Enum.TextXAlignment.Left,
-        TextYAlignment = Enum.TextYAlignment.Top, BorderSizePixel = 0,
-    }, content)
-    corner(logBox, 8)
-    mk("UIPadding", { PaddingLeft = UDim.new(0, 6), PaddingTop = UDim.new(0, 4) }, logBox)
+    switch("Auto-survive", "disaster → climb / safespot", function() return S.survive end,
+        function(v) S.survive = v end)
+    act("Safespot now", safeNow, Color3.fromRGB(44,80,56))
+    act("Probe Remotes.Server", function()
+        local srv = RS:FindFirstChild("Remotes") and RS.Remotes:FindFirstChild("Server")
+        if not srv then return end
+        pcall(function()
+            local c = srv.OnClientEvent:Connect(function(...) end)
+            task.delay(15, function() c:Disconnect() end)
+        end)
+        for _, s in ipairs({ "StartRound","Round","Disaster","Start","Skip","SetPhase" }) do
+            pcall(function() srv:FireServer(s) end); task.wait(0.15)
+        end
+        pcall(function() srv:FireServer("Disaster", "Earthquake") end)
+        pcall(function() srv:FireServer({ "Disaster", "Earthquake" }) end)
+    end, Color3.fromRGB(64,56,110))
 end
 
--- DISASTER
-tab("Disastr")
-tabs.Disastr.build = function()
-    mk("TextLabel", {
-        Size = UDim2.new(1, -8, 0, 30), BackgroundTransparency = 1,
-        Text = "local visual only (Lab is server→client)",
-        Font = Enum.Font.Gotham, TextSize = 10,
-        TextColor3 = Color3.fromRGB(140, 145, 155), TextWrapped = true,
-    }, content)
-    for _, name in ipairs(DISASTERS) do
-        button(name, function() fireLab(name) end)
+-- disaster
+tab("Event")
+tabs.Event.build = function()
+    note("Lab is server→client: these run the local simulation only.")
+    for _, n in ipairs({ "Acidrain","Avalanche","Blizzard","Earthquake","Fire","Flood",
+        "Lightning","Meteor","Sandstorm","Tornado","Tsunami","Virus","Volcano" }) do
+        act(n, function()
+            pcall(function()
+                local ctrl = LP.PlayerScripts:FindFirstChild("Controllers")
+                local lab = ctrl and ctrl:FindFirstChild("Lab")
+                if lab then pcall(require, lab) end
+                local sig = RS:FindFirstChild("Remotes") and RS.Remotes:FindFirstChild("Lab")
+                if not sig then return end
+                for _, c in ipairs(getconnections(sig.OnClientEvent)) do pcall(function() c:Fire(n) end) end
+                sub.Text = "fired " .. n
+            end)
+        end)
     end
 end
 
--- FARM
-tab("Farm")
-tabs.Farm.build = function()
-    toggle("Apple touch-farm", "firetouchinterest on nearby apples", function() return S.appleFarm end,
-        function(v) S.appleFarm = v end)
-    toggle("Apple ESP", nil, function() return S.appleEsp end, function(v)
-        S.appleEsp = v
-        if not v then for _, c in ipairs(appleEspFolder:GetChildren()) do c:Destroy() end end
-    end)
-    button("Scan apples now", function()
-        scanApples()
-        log(("apples cached: %d"):format(#appleCache))
-    end)
-    button("Teleport to nearest apple", function()
-        local r = root(); if not r then return end
-        scanApples()
-        local best, bd = nil, math.huge
-        for _, a in ipairs(appleCache) do
-            local d = (a.Position - r.Position).Magnitude
-            if d < bd then bd, best = d, a end
-        end
-        if best then r.CFrame = best.CFrame + Vector3.yAxis * 4 end
-    end)
-end
-
 ---------------------------------------------------------------------
--- wiring
----------------------------------------------------------------------
-fab.MouseButton1Click:Connect(function() panel.Visible = not panel.Visible end)
+orb.MouseButton1Click:Connect(function() panel.Visible = not panel.Visible end)
 closeBtn.MouseButton1Click:Connect(function() panel.Visible = false end)
 
-Players.PlayerAdded:Connect(function(p) if S.esp then addEsp(p) end end)
-Players.PlayerRemoving:Connect(function(p)
-    for _, e in ipairs(espConns) do
-        if e[1] == p and e[3] and e[3].Destroy then pcall(function() e[3]:Destroy() end) end
-    end
-end)
+P.PlayerAdded:Connect(function(p) if S.esp then bindEsp(p) end end)
 
 LP.CharacterAdded:Connect(function()
     task.wait(1)
     local h = hum()
-    if h then h.WalkSpeed = S.speed; h.UseJumpPower = true; h.JumpPower = S.jump end
-    if S.fly then startFly() end
-    if S.esp then refreshEsp() end
+    if h then h.WalkSpeed = S.walk; h.UseJumpPower = true; h.JumpPower = S.jump end
+    if S.fly then flyOn() end
 end)
 
 local function unload()
-    stopFly()
+    flyOff()
     for _, c in ipairs(gui:GetChildren()) do pcall(function() c:Destroy() end) end
     gui:Destroy()
-    getgenv().NDS_TOOLKIT = nil
+    getgenv().PULSE = nil
 end
+getgenv().PULSE = { Unload = unload, State = S }
 
-getgenv().NDS_TOOLKIT = { Unload = unload, State = S }
-
-tabs.Move.btn.MouseButton1Click:Fire() -- open default tab
+tabs.Home.b.MouseButton1Click:Fire()
 panel.Visible = true
-log("ready — Round tab → Probe Remotes.Server")

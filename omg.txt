@@ -1,0 +1,653 @@
+--!nocheck
+-- [[ SIS // CONTROL — v3 ]]
+
+if getgenv and getgenv().SIS_UNLOAD then pcall(getgenv().SIS_UNLOAD) end
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+local UserInputService = game:GetService("UserInputService")
+local GuiService = game:GetService("GuiService")
+
+local lp = Players.LocalPlayer
+local cam = workspace.CurrentCamera
+local conns = {}
+local function track(c) table.insert(conns, c); return c end
+getgenv().SIS_UNLOAD = function()
+	for _, c in conns do pcall(function() c:Disconnect() end) end
+	local g = getgenv().SIS_GUI
+	if g then pcall(function() g:Destroy() end) end
+	getgenv().SIS_LOADED = nil
+end
+
+local CAP_HOOK = (hookmetamethod ~= nil and getnamecallmethod ~= nil)
+local CAP_FTI = (firetouchinterest ~= nil)
+
+local function findStructure()
+	local s = workspace:FindFirstChild("Structure")
+	if s then return s end
+	local isl = workspace:FindFirstChild("Island")
+	if isl then return isl:FindFirstChild("Structure", true) end
+	for _, d in workspace:GetDescendants() do
+		if d.Name == "Structure" and d:IsA("Model") then return d end
+	end
+end
+local STRUCTURE = findStructure()
+
+-- ===================================================================
+-- SIS
+-- ===================================================================
+local SIS = {}
+SIS.Nodes, SIS.Queue, SIS.Indexed, SIS.Running = {}, {}, false, true
+SIS.breakVehicles = false
+
+local TOUGH = { BrickWall = 1, Roof = 0.45, Railing = 0.55, WindowFrame = 0.7,
+	Glass = 0.25, Staircase = 0.8, Truss = 1.4, Lockers = 0.6 }
+local VEHICLES = { CraneTruck = true, Car = true, Truck = true, Bus = true }
+local BUDGET, SETTLE, MAX_HOPS = 24, 2.5, 6
+
+local function capacityOf(p, red)
+	local vol = p.Size.X * p.Size.Y * p.Size.Z
+	local t = TOUGH[p.Name] or 1
+	if p.Material == Enum.Material.Glass then t *= 0.5 end
+	local thin = math.min(p.Size.X, p.Size.Y, p.Size.Z)
+	local slend = vol / math.max(thin, 0.05)
+	return (t * (1 + red * 0.35)) / (1 + math.log(1 + slend) * 0.6)
+end
+
+local function inVehicle(p)
+	local a = p.Parent
+	while a and a ~= STRUCTURE do
+		if VEHICLES[a.Name] then return true end
+		a = a.Parent
+	end
+	return false
+end
+
+local function jointsOf(p)
+	local out = {}
+	for _, j in p:GetJoints() do
+		local a, b
+		if j:IsA("JointInstance") then
+			a, b = j.Part0, j.Part1
+		elseif j:IsA("Constraint") then
+			local at0, at1 = j.Attachment0, j.Attachment1
+			a = at0 and at0.Parent
+			b = at1 and at1.Parent
+		end
+		if a and b and (a == p or b == p) and a:IsA("BasePart") and b:IsA("BasePart") then
+			table.insert(out, { j = j, o = (a == p) and b or a })
+		end
+	end
+	return out
+end
+
+function SIS.Index()
+	SIS.Nodes = {}
+	if not STRUCTURE then return end
+	local parts = {}
+	for _, d in STRUCTURE:GetDescendants() do
+		if d:IsA("BasePart") then table.insert(parts, d) end
+	end
+	for _, p in parts do
+		local edges = jointsOf(p)
+		SIS.Nodes[p] = { p = p, edges = edges, strain = 0,
+			cap = capacityOf(p, #edges), load = math.huge, free = false,
+			pinned = (not SIS.breakVehicles) and inVehicle(p) }
+	end
+	local frontier = {}
+	for p, n in SIS.Nodes do
+		if p:FindFirstChild("KeepAnchored") or p.Anchored then n.load = 0; table.insert(frontier, n) end
+	end
+	local depth = 0
+	while #frontier > 0 and depth < 64 do
+		local nxt = {}
+		for _, n in frontier do
+			for _, e in n.edges do
+				local m = SIS.Nodes[e.o]
+				if m and m.load == math.huge then m.load = depth + 1; table.insert(nxt, m) end
+			end
+		end
+		frontier = nxt; depth += 1
+	end
+	SIS.Indexed = true
+end
+
+local function loadF(n)
+	if n.load == math.huge then return 0.35 end
+	return math.clamp(n.load / 12, 0.25, 3)
+end
+
+function SIS.Pulse(origin, radius, mag, kind)
+	if not SIS.Indexed or not SIS.Running then return end
+	local mul = (kind == "quake") and 1.15 or (kind == "avalanche") and 0.85 or 1
+	for p, n in SIS.Nodes do
+		if n.free then continue end
+		local d = (p.Position - origin).Magnitude
+		if d > radius then continue end
+		local f = 1 - d / radius
+		n.strain += mag * mul * f * f * loadF(n)
+		if n.strain >= n.cap then
+			if n.pinned then n.strain = 0 else table.insert(SIS.Queue, { n = n, h = 0 }) end
+		end
+	end
+end
+
+local function orphan(n)
+	for _, e in n.edges do
+		local m = SIS.Nodes[e.o]
+		if m and not m.free and m.load < math.huge then return false end
+	end
+	return true
+end
+
+function SIS.Break(n, hops)
+	if n.free or n.pinned then return end
+	n.free = true
+	local p = n.p
+	local sorted = table.clone(n.edges)
+	table.sort(sorted, function(a, b) return loadF(SIS.Nodes[a.o]) > loadF(SIS.Nodes[b.o]) end)
+	local keep = orphan(n) and 0 or 1
+	for i = 1, math.max(0, #sorted - keep) do
+		pcall(function() sorted[i].j:Destroy() end)
+	end
+	p.Anchored = false
+	pcall(function() p:SetNetworkOwner(lp) end)
+	p.AssemblyLinearVelocity = Vector3.new(math.random(-4, 4), math.random(-1, 2), math.random(-4, 4))
+	p.CanCollide = true
+	task.delay(SETTLE, function()
+		if p.Parent and not p.Anchored then p.Anchored = true end
+	end)
+	if hops < MAX_HOPS then
+		for _, e in n.edges do
+			local m = SIS.Nodes[e.o]
+			if m and not m.free and not m.pinned then
+				m.strain += n.cap * 0.4 / (hops + 1)
+				if m.strain >= m.cap then table.insert(SIS.Queue, { n = m, h = hops + 1 }) end
+			end
+		end
+	end
+end
+
+track(RunService.Heartbeat:Connect(function()
+	if not SIS.Indexed then return end
+	local spent = 0
+	while #SIS.Queue > 0 and spent < BUDGET do
+		local item = table.remove(SIS.Queue, 1)
+		SIS.Break(item.n, item.h); spent += 1
+	end
+end))
+
+SIS.Index()
+
+-- ===================================================================
+-- health / apple
+-- ===================================================================
+local GOD_HP = 1000000
+local function hum()
+	local c = lp.Character
+	return c and c:FindFirstChildOfClass("Humanoid")
+end
+
+local function applyGod()
+	local h = hum()
+	if not h then return end
+	if h.MaxHealth < GOD_HP then
+		pcall(function() h.MaxHealth = GOD_HP end)
+		pcall(function() h.Health = GOD_HP end)
+	end
+end
+
+local function forceHealth()
+	local h = hum()
+	if h and h.Health > 0 and h.MaxHealth > 0 then h.Health = h.MaxHealth end
+end
+
+track(lp.CharacterAdded:Connect(function(c)
+	local h = c:WaitForChild("Humanoid", 5)
+	if h then
+		task.wait(0.3)
+		applyGod()
+	end
+end))
+if lp.Character then task.spawn(applyGod) end
+
+local apple = { instant = false, infinite = false, auto = false }
+local learned, learnedArgs, learnedKind = nil, nil, nil
+local fallbackRemotes = {}
+for _, d in ReplicatedStorage:GetDescendants() do
+	if d:IsA("RemoteEvent") then
+		local n = d.Name:lower()
+		if n:find("eat") or n:find("apple") or n:find("heal") then table.insert(fallbackRemotes, d) end
+	end
+end
+
+local function appleParts()
+	local out = {}
+	local c = lp.Character
+	local hrp = c and c:FindFirstChild("HumanoidRootPart")
+	if not hrp then return out end
+	for _, d in workspace:GetDescendants() do
+		if d:IsA("BasePart") and (d.Name == "Apple" or d.Name == "AppleProduct") then
+			if (d.Position - hrp.Position).Magnitude < 60 then table.insert(out, d) end
+			if #out >= 25 then break end
+		end
+	end
+	return out
+end
+
+local function eatOnce()
+	local h = hum()
+	if not h or h.Health <= 0 then return end
+	local did = false
+
+	if learned then
+		if learnedKind == "InvokeServer" then
+			pcall(function() learned:InvokeServer(table.unpack(learnedArgs)) end)
+		else
+			pcall(function() learned:FireServer(table.unpack(learnedArgs)) end)
+		end
+		did = true
+	elseif CAP_FTI then
+		local hrp = lp.Character and lp.Character:FindFirstChild("HumanoidRootPart")
+		if hrp then
+			for _, a in appleParts() do
+				pcall(function()
+					firetouchinterest(a, hrp, 0)
+					firetouchinterest(a, hrp, 1)
+				end)
+				did = true
+			end
+		end
+	end
+
+	if not did then
+		for _, r in fallbackRemotes do pcall(function() r:FireServer() end) end
+		local bp = lp:FindFirstChild("Backpack")
+		local tool = bp and bp:FindFirstChild("Apple")
+		if tool and tool:IsA("Tool") then pcall(function() tool:Activate() end) end
+	end
+
+	if apple.infinite then forceHealth()
+	else h.Health = math.min(h.MaxHealth, h.Health + 35) end
+end
+
+track(RunService.RenderStepped:Connect(function()
+	if apple.infinite then forceHealth() end
+end))
+
+task.spawn(function()
+	while getgenv().SIS_GUI do
+		if apple.auto then
+			local h = hum()
+			if h and h.Health > 0 and h.Health < h.MaxHealth then eatOnce() end
+		end
+		task.wait(apple.instant and 0.08 or 0.4)
+	end
+end)
+
+-- learn hook (apple remote OR lab remote)
+local spyTarget, spyUntil = nil, 0
+if CAP_HOOK then
+	pcall(function()
+		local old
+		old = hookmetamethod(game, "__namecall", newcclosure(function(self, ...)
+			if spyTarget and os.clock() < spyUntil and typeof(self) == "Instance" then
+				local m = getnamecallmethod()
+				if (m == "FireServer" or m == "InvokeServer") and (self:IsA("RemoteEvent") or self:IsA("RemoteFunction")) then
+					if spyTarget == "apple" then
+						learned, learnedArgs, learnedKind = self, { ... }, m
+					else
+						learnedLab, learnedLabArgs = self, { ... }
+					end
+					spyTarget = nil
+					if getgenv().SIS_STATUS then getgenv().SIS_STATUS("captured " .. self.Name) end
+				end
+			end
+			return old(self, ...)
+		end))
+	end)
+end
+local learnedLab, learnedLabArgs
+
+-- ===================================================================
+-- lab remote
+-- ===================================================================
+local LabRemote = ReplicatedStorage:FindFirstChild("Remotes")
+	and ReplicatedStorage.Remotes:FindFirstChild("Lab")
+local DISASTERS = { "Acidrain", "Avalanche", "Blizzard", "Earthquake", "Fire",
+	"Flood", "Lightning", "Meteor", "Sandstorm", "Tornado", "Tsunami", "Virus", "Volcano" }
+local pick = 4
+
+local function fireLab(shape)
+	if not LabRemote then return false end
+	local name = DISASTERS[pick]
+	local ok = pcall(function()
+		if shape == 1 then LabRemote:FireServer(name)
+		elseif shape == 2 then LabRemote:FireServer("Start", name)
+		elseif shape == 3 then LabRemote:FireServer(name, 30)
+		else LabRemote:FireServer() end
+	end)
+	if not ok then pcall(function() LabRemote:InvokeServer(name) end) end
+	return ok
+end
+
+-- ===================================================================
+-- gui
+-- ===================================================================
+local C = {
+	bg = Color3.fromRGB(16, 16, 20), panel = Color3.fromRGB(30, 30, 36),
+	stroke = Color3.fromRGB(56, 56, 66), text = Color3.fromRGB(234, 234, 240),
+	dim = Color3.fromRGB(138, 138, 150), accent = Color3.fromRGB(255, 138, 46),
+	green = Color3.fromRGB(70, 190, 110), red = Color3.fromRGB(220, 80, 80),
+}
+
+local function mk(class, props, kids)
+	local i = Instance.new(class)
+	for k, v in props do i[k] = v end
+	if kids then for _, c in kids do c.Parent = i end end
+	return i
+end
+
+local function press(btn, fn)
+	local last = 0
+	local function go()
+		if os.clock() - last < 0.12 then return end
+		last = os.clock()
+		fn()
+	end
+	btn.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then go() end
+	end)
+	btn.Activated:Connect(go)
+end
+
+local parent = (gethui and gethui()) or game:GetService("CoreGui")
+local gui = mk("ScreenGui", { Name = "SISPanel", ResetOnSpawn = false,
+	IgnoreGuiInset = true, DisplayOrder = 200 })
+gui.Parent = parent
+getgenv().SIS_GUI = gui
+
+local function panelHeight() return math.clamp(cam.ViewportSize.Y * 0.72, 300, 620) end
+local inset = GuiService:GetGuiInset()
+
+local root = mk("Frame", {
+	Size = UDim2.new(0, 268, 0, panelHeight()),
+	Position = UDim2.new(1, -286, 0, inset.Y + 10),
+	BackgroundColor3 = C.bg, BorderSizePixel = 0, ClipsDescendants = true, Visible = false,
+}, { mk("UICorner", { CornerRadius = UDim.new(0, 14) }),
+	mk("UIStroke", { Color = C.stroke, Thickness = 1 }) })
+root.Parent = gui
+
+local head = mk("Frame", { Size = UDim2.new(1, 0, 0, 46), BackgroundColor3 = C.panel, BorderSizePixel = 0 })
+head.Parent = root
+mk("TextLabel", { Size = UDim2.new(1, -100, 1, 0), Position = UDim2.fromOffset(14, 0),
+	BackgroundTransparency = 1, Font = Enum.Font.GothamBold, TextSize = 12,
+	TextXAlignment = Enum.TextXAlignment.Left, TextColor3 = C.accent,
+	Text = "SIS // CONTROL" }).Parent = head
+
+local gear = mk("TextButton", {
+	Size = UDim2.fromOffset(54, 54), Position = UDim2.new(1, -66, 0, inset.Y + 10),
+	BackgroundColor3 = C.accent, Text = "⚙", TextSize = 25, Font = Enum.Font.GothamBold,
+	TextColor3 = C.bg, BorderSizePixel = 0,
+}, { mk("UICorner", { CornerRadius = UDim.new(0, 15) }) })
+gear.Parent = gui
+
+local closeBtn = mk("TextButton", { Size = UDim2.fromOffset(46, 46), Position = UDim2.new(1, -46, 0, 0),
+	BackgroundTransparency = 1, Text = "×", TextSize = 26, Font = Enum.Font.GothamBold,
+	TextColor3 = C.dim })
+closeBtn.Parent = head
+press(closeBtn, function() root.Visible = false; gear.Visible = true end)
+press(gear, function() root.Visible = true; gear.Visible = false end)
+track(cam:GetPropertyChangedSignal("ViewportSize"):Connect(function()
+	root.Size = UDim2.new(0, 268, 0, panelHeight())
+end))
+
+local dragging, dStart, pStart = false, nil, nil
+head.InputBegan:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+		dragging = true; dStart = i.Position; pStart = root.Position
+	end
+end)
+track(UserInputService.InputChanged:Connect(function(i)
+	if dragging and (i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseMovement) then
+		local d = i.Position - dStart
+		root.Position = UDim2.new(pStart.X.Scale, pStart.X.Offset + d.X, pStart.Y.Scale, pStart.Y.Offset + d.Y)
+	end
+end))
+track(UserInputService.InputEnded:Connect(function(i)
+	if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+		dragging = false
+	end
+end))
+
+local body = mk("ScrollingFrame", {
+	Size = UDim2.new(1, -8, 1, -52), Position = UDim2.fromOffset(8, 50),
+	BackgroundTransparency = 1, BorderSizePixel = 0,
+	CanvasSize = UDim2.new(0, 0, 0, 0), AutomaticCanvasSize = Enum.AutomaticSize.Y,
+	ScrollingDirection = Enum.ScrollingDirection.Y, ScrollingEnabled = true,
+	ScrollBarThickness = 4, ScrollBarImageColor3 = C.stroke,
+	ElasticBehavior = Enum.ElasticBehavior.WhenScrollable,
+	VerticalScrollBarInset = Enum.ScrollBarInset.ScrollBar,
+}, {
+	mk("UIPadding", { PaddingBottom = UDim.new(0, 12) }),
+	mk("UIListLayout", { Padding = UDim.new(0, 9), SortOrder = Enum.SortOrder.LayoutOrder }),
+})
+body.Parent = root
+
+local order = 0
+local function nextO() order += 1; return order end
+
+local diag = mk("TextLabel", { Size = UDim2.new(1, 0, 0, 26), BackgroundTransparency = 1, TextSize = 9,
+	Font = Enum.Font.Code, TextColor3 = C.dim, TextXAlignment = Enum.TextXAlignment.Left,
+	TextWrapped = true, LayoutOrder = nextO(),
+	Text = string.format("hook:%s fti:%s lab:%s hp:%s",
+		CAP_HOOK and "y" or "n", CAP_FTI and "y" or "n",
+		LabRemote and "y" or "n", (hum() and math.floor(hum().Health)) or "-") })
+diag.Parent = body
+
+local function section(txt)
+	mk("TextLabel", { Size = UDim2.new(1, 0, 0, 15), BackgroundTransparency = 1, Text = txt,
+		Font = Enum.Font.GothamBold, TextSize = 10, TextXAlignment = Enum.TextXAlignment.Left,
+		TextColor3 = C.dim, LayoutOrder = nextO() }).Parent = body
+end
+
+local function slider(label, min, max, init, onSet)
+	local wrap = mk("Frame", { Size = UDim2.new(1, 0, 0, 44), BackgroundTransparency = 1, LayoutOrder = nextO() })
+	local lbl = mk("TextLabel", { Size = UDim2.new(1, 0, 0, 16), BackgroundTransparency = 1, TextSize = 11,
+		Font = Enum.Font.Gotham, TextColor3 = C.dim, TextXAlignment = Enum.TextXAlignment.Left,
+		Text = label .. "   " .. string.format("%.2f", init) })
+	lbl.Parent = wrap
+	local trackf = mk("Frame", { Size = UDim2.new(1, -6, 0, 16), Position = UDim2.fromOffset(0, 22),
+		BackgroundColor3 = C.stroke, BorderSizePixel = 0 },
+		{ mk("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+	trackf.Parent = wrap
+	local fill = mk("Frame", { Size = UDim2.new((init - min) / (max - min), 0, 1, 0),
+		BackgroundColor3 = C.accent, BorderSizePixel = 0 },
+		{ mk("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+	fill.Parent = trackf
+	local active = false
+	local function apply(x)
+		local rel = math.clamp((x - trackf.AbsolutePosition.X) / trackf.AbsoluteSize.X, 0, 1)
+		local v = min + rel * (max - min)
+		fill.Size = UDim2.new(rel, 0, 1, 0)
+		lbl.Text = label .. "   " .. string.format("%.2f", v)
+		onSet(v)
+	end
+	trackf.InputBegan:Connect(function(i) active = true; apply(i.Position.X) end)
+	track(UserInputService.InputChanged:Connect(function(i)
+		if active and i.UserInputType == Enum.UserInputType.Touch then apply(i.Position.X) end
+	end))
+	track(UserInputService.InputEnded:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.Touch then active = false end
+	end))
+	wrap.Parent = body
+end
+
+local function toggle(label, init, onSet)
+	local b = mk("TextButton", { Size = UDim2.new(1, -6, 0, 46), BackgroundColor3 = C.panel,
+		BorderSizePixel = 0, Font = Enum.Font.GothamBold, TextSize = 12, TextColor3 = C.text,
+		Text = "   " .. label, TextXAlignment = Enum.TextXAlignment.Left, LayoutOrder = nextO() },
+		{ mk("UICorner", { CornerRadius = UDim.new(0, 10) }) })
+	local pip = mk("Frame", { Size = UDim2.fromOffset(34, 20), Position = UDim2.new(1, -46, 0.5, -10),
+		BackgroundColor3 = init and C.green or C.stroke },
+		{ mk("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+	local knob = mk("Frame", { Size = UDim2.fromOffset(16, 16), Position = UDim2.fromOffset(init and 16 or 2, 2),
+		BackgroundColor3 = Color3.new(1, 1, 1) }, { mk("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+	knob.Parent = pip; pip.Parent = b
+	local on = init
+	press(b, function()
+		on = not on
+		pip.BackgroundColor3 = on and C.green or C.stroke
+		knob.Position = UDim2.fromOffset(on and 16 or 2, 2)
+		onSet(on)
+	end)
+	b.Parent = body
+end
+
+local function row(labels, onPress, colour, hold)
+	local r = mk("Frame", { Size = UDim2.new(1, -6, 0, 50), BackgroundTransparency = 1, LayoutOrder = nextO() },
+		{ mk("UIListLayout", { FillDirection = Enum.FillDirection.Horizontal, Padding = UDim.new(0, 8) }) })
+	for _, label in labels do
+		local b = mk("TextButton", {
+			Size = UDim2.new(1 / #labels, -((8 * (#labels - 1)) / #labels), 1, 0),
+			BackgroundColor3 = colour or C.panel, BorderSizePixel = 0, Font = Enum.Font.GothamBold,
+			TextSize = 11, TextColor3 = C.text, Text = label },
+			{ mk("UICorner", { CornerRadius = UDim.new(0, 10) }) })
+		if hold then
+			local running = false
+			b.InputBegan:Connect(function(i)
+				if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+					running = true
+					task.spawn(function()
+						while running do onPress(label); task.wait(0.35) end
+					end)
+				end
+			end)
+			b.InputEnded:Connect(function() running = false end)
+		else
+			press(b, function() onPress(label) end)
+		end
+		b.Parent = r
+	end
+	r.Parent = body
+end
+
+local cfg = { mag = 1.0, radius = 120 }
+local function origin()
+	local c = lp.Character
+	local h = c and c:FindFirstChild("HumanoidRootPart")
+	return h and h.Position or Vector3.zero
+end
+
+section("LOCAL COLLAPSE")
+slider("MAGNITUDE", 0.1, 2, 1.0, function(v) cfg.mag = v end)
+slider("RADIUS", 20, 300, 120, function(v) cfg.radius = v end)
+row({ "QUAKE", "METEOR", "AVALANCHE" }, function(label)
+	SIS.Pulse(origin(), cfg.radius, cfg.mag, label:lower())
+end, C.panel, true)
+row({ "FREEZE", "REBUILD" }, function(label)
+	if label == "FREEZE" then
+		SIS.Running = not SIS.Running; SIS.Queue = {}
+	else
+		for _, n in SIS.Nodes do n.strain = 0; n.free = false end
+		SIS.Index()
+	end
+end, C.panel)
+toggle("BREAK VEHICLES", false, function(v) SIS.breakVehicles = v; SIS.Index() end)
+
+section("REAL DISASTER (server)")
+local pickLbl = mk("TextLabel", { Size = UDim2.new(1, -6, 0, 34), BackgroundColor3 = C.panel,
+	Font = Enum.Font.GothamBold, TextSize = 14, TextColor3 = C.accent, LayoutOrder = nextO(),
+	Text = "◀  " .. DISASTERS[pick] .. "  ▶", AutoButtonColor = false },
+	{ mk("UICorner", { CornerRadius = UDim.new(0, 10) }) })
+pickLbl.Parent = body
+local left = mk("TextButton", { Size = UDim2.new(0, 44, 1, 0), BackgroundTransparency = 1,
+	Text = "◀", TextSize = 16, TextColor3 = C.text })
+left.Parent = pickLbl
+local right = mk("TextButton", { Size = UDim2.new(0, 44, 1, 0), Position = UDim2.new(1, -44, 0, 0),
+	BackgroundTransparency = 1, Text = "▶", TextSize = 16, TextColor3 = C.text })
+right.Parent = pickLbl
+local function redraw() pickLbl.Text = "◀  " .. DISASTERS[pick] .. "  ▶" end
+press(left, function() pick = ((pick - 2) % #DISASTERS) + 1; redraw() end)
+press(right, function() pick = (pick % #DISASTERS) + 1; redraw() end)
+
+row({ "FIRE x1", "FIRE x3" }, function(label)
+	local shapes = (label == "FIRE x1") and { 1 } or { 1, 2, 3 }
+	task.spawn(function()
+		for _, s in shapes do fireLab(s); task.wait(0.5) end
+	end)
+end, C.accent)
+row({ "NO ARGS", "LEARN LAB" }, function(label)
+	if label == "NO ARGS" then fireLab(4)
+	else
+		if not CAP_HOOK then return end
+		spyTarget = "lab"; spyUntil = os.clock() + 20
+		if getgenv().SIS_STATUS then getgenv().SIS_STATUS("wait for a round to start…") end
+	end
+end, C.panel)
+
+section("APPLE")
+row({ "LEARN EAT", "RESET" }, function(label)
+	if label == "LEARN EAT" then
+		if not CAP_HOOK then return end
+		spyTarget = "apple"; spyUntil = os.clock() + 12
+		if getgenv().SIS_STATUS then getgenv().SIS_STATUS("tap an apple now…") end
+	else
+		learned, learnedArgs, learnedKind = nil, nil, nil
+		if getgenv().SIS_STATUS then getgenv().SIS_STATUS("reset") end
+	end
+end, C.panel)
+
+toggle("NO COOLDOWN", false, function(v) apple.instant = v end)
+toggle("INFINITE HEALTH", false, function(v) apple.infinite = v; if v then applyGod(); forceHealth() end end)
+toggle("AUTO EAT", false, function(v) apple.auto = v end)
+
+local eatBtn = mk("TextButton", {
+	Size = UDim2.new(1, -6, 0, 52), BackgroundColor3 = C.green, BorderSizePixel = 0,
+	Font = Enum.Font.GothamBold, TextSize = 13,
+	TextColor3 = Color3.fromRGB(12, 26, 16), Text = "EAT  (hold)", LayoutOrder = nextO(),
+}, { mk("UICorner", { CornerRadius = UDim.new(0, 10) }) })
+eatBtn.Parent = body
+do
+	local held = false
+	eatBtn.InputBegan:Connect(function(i)
+		if i.UserInputType == Enum.UserInputType.Touch or i.UserInputType == Enum.UserInputType.MouseButton1 then
+			held = true
+			task.spawn(function()
+				while held do eatOnce(); task.wait(apple.instant and 0.08 or 0.4) end
+			end)
+		end
+	end)
+	eatBtn.InputEnded:Connect(function() held = false end)
+end
+row({ "GODHP NOW" }, function() applyGod(); forceHealth() end, C.panel)
+
+section("SHELTER")
+local barWrap = mk("Frame", { Size = UDim2.new(1, -6, 0, 7), BackgroundTransparency = 1, LayoutOrder = nextO() })
+local bar = mk("Frame", { Size = UDim2.new(1, 0, 1, 0), BackgroundColor3 = C.green, BorderSizePixel = 0 },
+	{ mk("UICorner", { CornerRadius = UDim.new(1, 0) }) })
+bar.Parent = barWrap; barWrap.Parent = body
+
+local rp = RaycastParams.new()
+rp.FilterType = Enum.RaycastFilterType.Include
+rp.FilterDescendantsInstances = STRUCTURE and { STRUCTURE } or {}
+
+track(RunService.Heartbeat:Connect(function()
+	local c = lp.Character
+	local h = c and c:FindFirstChild("HumanoidRootPart")
+	local s = 1
+	if h then
+		local hits = 0
+		for _, o in { Vector3.zero, Vector3.new(4, 0, 0), Vector3.new(-4, 0, 0), Vector3.new(0, 0, 4), Vector3.new(0, 0, -4) } do
+			if workspace:Raycast(h.Position + o, Vector3.new(0, 60, 0), rp) then hits += 1 end
+		end
+		s = 1 - hits / 5
+	end
+	bar.Size = UDim2.new(1 - s, 0, 1, 0)
+	bar.BackgroundColor3 = s > 0.6 and C.green or s > 0.3 and C.accent or C.red
+	local hh = hum()
+	diag.Text = string.format("hook:%s fti:%s lab:%s hp:%s learned:%s",
+		CAP_HOOK and "y" or "n", CAP_FTI and "y" or "n", LabRemote and "y" or "n",
+		hh and math.floor(hh.Health) or "-", learned and learned.Name or "-")
+end))
